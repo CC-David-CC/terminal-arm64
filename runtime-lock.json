@@ -1,0 +1,23 @@
+{
+  "runtime": {
+    "repository": "https://github.com/pithings/unkernel",
+    "source": "3ef745b6d1bbe3c0af1f96cb0ed5591bf7ea2d56",
+    "release": "v0.3.0-261130-3ef745b",
+    "archive": "https://registry.npmjs.org/unkernel/-/unkernel-0.3.0-261130-3ef745b.tgz",
+    "sha256": "5c1c7de2663a6ef5a66ac527c8e5eb6cbc2b815f0f5d8d08a0f6275dab77ee90"
+  },
+  "alpine": {
+    "archive": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/alpine.erofs",
+    "sha256": "b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af"
+  },
+  "apkSource": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/",
+  "packages": {
+    "libncursesw-6.6_p20260516-r0.apk": "51a7aa4b3ec40b144d0801c0544e0a9f62e2a41d04b6067bb5e95786040741c6",
+    "ncurses-terminfo-base-6.6_p20260516-r0.apk": "e0c546b9461bdce206a90bc720cb69aa4628b5a5b8d908c3e5084e00f28f6a9d",
+    "nano-9.3-r0.apk": "ce4c7b3e014780850b9920fd91a65e6bebf063a644ef3a9369e8a676c4d8726c"
+  },
+  "disk": {
+    "sha256": "d2aa447149917ae1685ed1fd4ca04f02f52df194f1e6c51ae369a9b3f3751fb2",
+    "bytes": 9744384
+  }
+}

@@ -1,0 +1,209 @@
+const limit = 128 * 1024 * 1024;
+const errors = {400:'EINVAL', 401:'EACCES', 403:'EACCES', 404:'ENOENT',
+  409:'ESTALE', 413:'EFBIG', 429:'EAGAIN', 507:'ENOSPC'};
+
+function fail(code, message) {
+  return Object.assign(new Error(message ?? code), {code});
+}
+
+function sizeOf(value) {
+  if (!Number.isSafeInteger(value) || value < 0) throw fail('EINVAL');
+  if (value > limit) throw fail('EFBIG');
+  return value;
+}
+
+function fileAttr(size) {
+  // The 9p client must re-read a file that x86 or Files can change.
+  return {type:'file', mode:0o644, size, version:0};
+}
+
+export function workspaceFs(home, {valid = () => true, notifyError = () => {}} = {}) {
+  let pausing = false;
+  const pending = new Set();
+  const flushers = new Set();
+
+  function track(operation) {
+    const work = Promise.resolve().then(operation);
+    pending.add(work);
+    work.then(() => pending.delete(work), () => pending.delete(work));
+    return work;
+  }
+
+  function check() {
+    if (!valid()) throw fail('ESTALE');
+  }
+
+  async function call(operation) {
+    check();
+    try {
+      const result = await operation();
+      check();
+      return result;
+    } catch (error) {
+      if (error.name === 'AbortError') throw fail('ESTALE');
+      if (typeof error.code === 'string') throw error;
+      if (error instanceof TypeError) throw fail('EINVAL', error.message);
+      throw fail(errors[error.status] ?? 'EIO', error.message);
+    }
+  }
+
+  function writable() {
+    check();
+    if (pausing) throw fail('EBUSY', 'Files are being transferred.');
+  }
+
+  async function entry(path) {
+    check();
+    if (path === '/') return {directory:true};
+    const split = path.lastIndexOf('/');
+    const {entries} = await call(() => home.list(path.slice(0, split) || '/'));
+    const item = entries.find(value => value.name === path.slice(split + 1));
+    if (!item) throw fail('ENOENT');
+    return item;
+  }
+
+  async function open(path, flags, create = false) {
+    if (flags.write) writable();
+    if (!create && (await entry(path)).directory) throw fail('EISDIR');
+    const saved = create
+      ? await call(() => home.write(path, new Uint8Array(), null))
+      : await call(() => home.read(path));
+    const original = saved.data instanceof Blob ? await saved.data.arrayBuffer() : saved.data;
+    let data = !create && !flags.truncate ? new Uint8Array(original) : new Uint8Array();
+    let length = data.length;
+    let revision = saved.sha256;
+    let dirty = !create && flags.truncate;
+    let closed = false;
+    let tail = Promise.resolve();
+
+    function serialize(operation) {
+      const result = tail.then(operation);
+      tail = result.catch(() => {});
+      return track(() => result);
+    }
+
+    async function flush() {
+      if (!dirty) return;
+      const result = await call(() => home.write(path, data.subarray(0, length), revision));
+      revision = result.sha256;
+      dirty = false;
+    }
+
+    function resize(size) {
+      sizeOf(size);
+      if (size > data.length) {
+        const next = new Uint8Array(Math.max(size, Math.min(data.length * 2, limit)));
+        next.set(data.subarray(0, length));
+        data = next;
+      } else if (size < length) {
+        data.fill(0, size, length);
+      }
+      length = size;
+      dirty = true;
+    }
+
+    const sync = () => serialize(flush);
+    if (flags.write) flushers.add(sync);
+
+    return {
+      read: async (offset, count) => {
+        if (closed) throw fail('EBADF');
+        await tail;
+        check();
+        return data.slice(offset, Math.min(offset + count, length));
+      },
+      getattr() { check(); return fileAttr(length); },
+      ...(flags.write ? {
+        write(offset, bytes) {
+          writable();
+          return serialize(() => {
+            const start = flags.append ? length : sizeOf(offset);
+            const end = sizeOf(start + bytes.length);
+            if (end > length) resize(end);
+            data.set(bytes, start);
+            dirty = true;
+            return bytes.length;
+          });
+        },
+        setattr({size}) {
+          writable();
+          return serialize(() => {
+            if (size !== undefined) resize(size);
+          });
+        },
+        fsync: sync,
+      } : {}),
+      async close() {
+        try {
+          await sync();
+        } catch (error) {
+          notifyError(error);
+          throw error;
+        } finally {
+          closed = true;
+          flushers.delete(sync);
+        }
+      },
+    };
+  }
+
+  return {
+    async getattr(path) {
+      const item = await entry(path);
+      return item.directory ? {type:'dir', mode:0o755, version:0} : fileAttr(item.bytes);
+    },
+    async readdir(path) {
+      const {entries} = await call(() => home.list(path));
+      return entries.map(item => ({name:item.name, type:item.directory ? 'dir' : 'file'}));
+    },
+    open: (path, flags) => track(() => open(path, flags)),
+    create: path => track(() => open(path, {write:true}, true).catch(error => {
+      if (error.code === 'ESTALE') throw fail('EEXIST');
+      throw error;
+    })),
+    mkdir: path => track(async () => {
+      writable();
+      await call(() => home.mkdir(path)).catch(error => {
+        if (error.code === 'ESTALE') throw fail('EEXIST');
+        throw error;
+      });
+    }),
+    remove: (path, directory) => track(async () => {
+      writable();
+      if (directory) {
+        const {entries} = await call(() => home.list(path));
+        if (entries.length) throw fail('ENOTEMPTY');
+        await call(() => home.rmdir(path));
+      } else {
+        const {sha256} = await call(() => home.version(path));
+        await call(() => home.remove(path, sha256));
+      }
+    }),
+    rename: (from, to) => track(async () => {
+      writable();
+      const {sha256} = await call(() => home.version(from));
+      await call(() => home.rename(from, to, sha256)).catch(error => {
+        if (error.code === 'ESTALE') throw fail('EEXIST');
+        throw error;
+      });
+    }),
+    setattr: (path, attr) => track(async () => {
+      writable();
+      if (attr.size === undefined) return;
+      const file = await open(path, {write:true});
+      try { await file.setattr(attr); }
+      finally { await file.close(); }
+    }),
+    async pause() {
+      pausing = true;
+      try {
+        await Promise.allSettled(pending);
+        await Promise.all([...flushers].map(flush => flush()));
+        return () => { pausing = false; };
+      } catch (error) {
+        pausing = false;
+        throw error;
+      }
+    },
+  };
+}
