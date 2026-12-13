@@ -8,7 +8,15 @@ export function mount(host) {
   const size = {cols:80, rows:24};
   let view, vm, shell, home, releaseWriter;
   const renderWrites = new Set();
-  let notice = 'Starting ARM64 Linux…\r\n';
+  let input = {state:'waiting', message:'Starting ARM64 Linux… Input and paste are off until the shell is ready.'};
+  const session = {get cols(){ return size.cols; }, get rows(){ return size.rows; }, inputStatus: () => input};
+
+  function setInput(state, message) {
+    input = {state, message};
+    if (state === 'ready') surface.dataset.arm64Ready = 'true';
+    else delete surface.dataset.arm64Ready;
+    view?.refreshStatus?.();
+  }
 
   function stop() {
     if (lifecycle.signal.aborted) return;
@@ -22,12 +30,11 @@ export function mount(host) {
   host.onDispose(stop);
 
   function report(message) {
-    notice = message;
     view?.write(message, () => {});
   }
 
   function send(data) {
-    if (!shell || lifecycle.signal.aborted) return;
+    if (!shell || input.state !== 'ready' || lifecycle.signal.aborted) return;
     void shell.write(data).catch(error => {
       if (!lifecycle.signal.aborted) report('\r\nTerminal input failed: ' + error.message + '\r\n');
     });
@@ -36,10 +43,9 @@ export function mount(host) {
   const terminal = {
     accountHome: () => true,
     workspacePath: '/workspace',
-    terminalSession: () => size,
+    terminalSession: () => session,
     attachTerminalRenderer(_id, renderer) {
       view = renderer;
-      view.write(notice, () => {});
       return () => { view = null; };
     },
     sendTerminal: (_id, value) => send(value),
@@ -79,13 +85,14 @@ export function mount(host) {
       signal,
       mounts:{'/workspace':fs},
     });
-    signal.throwIfAborted();
+    // Disposal can race with a kernel that finishes starting after its abort.
+    if (signal.aborted) { vm.stop(); return; }
     shell = await vm.spawn('/bin/sh', ['-i'], {
       ...size, cwd:'/workspace', env:{PS1:'arm64:/workspace $ '}, signal,
     });
     signal.throwIfAborted();
     shell.resize(size.cols, size.rows);
-    surface.dataset.arm64Ready = 'true';
+    setInput('ready', 'Shell ready. Type a command.');
     void shell.output.pipeTo(new WritableStream({
       write: bytes => new Promise(resolve => {
         if (!view || signal.aborted) { resolve(); return; }
@@ -96,13 +103,15 @@ export function mount(host) {
         });
       }),
     }), {signal}).then(() => {
-      if (!signal.aborted) report('\r\nShell exited. Close this window to start a new shell.\r\n');
+      if (signal.aborted) return;
+      setInput('closed', 'Shell exited. Reopen Terminal (ARM64) to start a new shell.');
+      stop();
     }, failed);
   }
 
   function failed(error) {
     if (lifecycle.signal.aborted) return;
-    report('\r\nARM64 Linux stopped: ' + error.message + '\r\n');
+    setInput('error', 'ARM64 Linux stopped. Reopen Terminal (ARM64) to try again.');
     console.error('Terminal (ARM64):', error);
     stop();
   }

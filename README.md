@@ -13,6 +13,41 @@ file with different contents needs a separate name. Account Files persist
 across logins. Changes to the Linux root and `/tmp` live in the running VM.
 Closing the ARM64 window stops that VM.
 
+## Use the ARM64 shell
+
+Wait for **Shell ready** before typing or pasting. A stopped shell
+disables input. Close the window and reopen **Terminal (ARM64)** to start
+a fresh session. Closing during startup also releases the kernel.
+
+For a first check, type `echo $((11*13))` and press Enter.
+Run `cd /workspace`, then `(set -C; echo hello > demo.txt)` to avoid replacing an existing file.
+Open **Files** and check the note. Reopen the app and run
+`cat /workspace/demo.txt`. Download guest files before ending the session.
+
+## Browser checks on December 13, 2026
+
+Chromium 141 on Linux ran the WebOS development desktop with the pinned
+guest images. Each profile ran once as a guest and once with an isolated
+ordinary account. Times measure opening the app to the first command result.
+
+| Browser graphics | Viewport widths | First result | Outcome |
+| --- | --- | --- | --- |
+| Intel UHD 620 | 390 and 1366 px | 1.9 to 2.1 s | Passed |
+| SwiftShader software | 390, 820 and 1366 px | 3.1 to 4.1 s | Passed |
+
+Both modes supported this workflow. The check used an emulated phone and
+tablet layout, verified the active adapter, canceled input, downloaded a
+unique note through Files, checked every byte and read it in a new shell.
+The signed-in Files command `inspect-folder` found that same note using a
+filename query. Guests had no such command. Terminal (ARM64) exposes no
+delegated shell command. The tests used the visible controls.
+
+The clipboard check used a private simulation for success and denial.
+OS clipboard permissions remain unverified.
+
+This checks the ARM64 guest in an x86 browser. Physical ARM devices and
+native phone keyboard behavior remain unverified.
+
 ## Prepare the runtime
 
 From this component, run `node prepare-runtime.mjs NEW_OUTPUT_DIRECTORY`
