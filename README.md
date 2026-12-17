@@ -1,5 +1,15 @@
 # Terminal (ARM64)
 
+## Use the open terminal from chat
+
+Open a saved private WebOS chat without attachments. In **Sources and tools**, choose **Tools** and enable **Ask to use apps**. Open Terminal (ARM64), wait for an empty prompt and choose **Allow terminal control** for that window. In Open WebUI, try “In the ARM64 terminal, run a command to show the current date and read the output.” AI Chat takes one action at a time. Ask it to “Read the terminal screen” separately.
+
+Input uses the open browser guest and appends Enter. A send receipt confirms delivery. Read the screen to check the result. Text input supports up to 8,000 characters per action and reads return up to 6,000 characters from the current viewport. The user can scroll to a different section or type to take over.
+
+This guest can change or delete account files under `/workspace`. Avoid private data in the shared terminal. **Stop** prevents new chat actions. It cannot reverse a command or stop an already running process. [See the guide and examples](https://github.com/CC-David-CC/open-webui/blob/webos/craft-live/webos/USING-OPENVIKING.md#try-the-terminal).
+
+## Open the terminal yourself
+
 Open **Apps → Programming → Terminal (ARM64)** in WebOS. The window uses the
 shared Terminal controls and runs a one-CPU Alpine Linux guest with Unkernel.
 Its shell starts in `/workspace`. The x86 Terminal exposes the same workspace

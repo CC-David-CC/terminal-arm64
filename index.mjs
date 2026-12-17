@@ -1,12 +1,14 @@
 import {mount as mountTerminal} from '../terminal/index.mjs';
 import {workspaceFs} from './workspace.mjs';
+import {connectTerminal} from './program.mjs';
 import lock from './runtime-lock.json';
 
 export function mount(host) {
   const runtime = new URL('assets/terminal/arm64/' + lock.disk.sha256 + '/', document.baseURI);
   const lifecycle = new AbortController();
   const size = {cols:80, rows:24};
-  let view, vm, shell, home, releaseWriter;
+  const account = typeof host.connectProgram === 'function' ? host.session?.() : null;
+  let view, vm, shell, home, releaseWriter, program;
   const renderWrites = new Set();
   let input = {state:'waiting', message:'Starting ARM64 Linux… Input and paste are off until the shell is ready.'};
   const session = {get cols(){ return size.cols; }, get rows(){ return size.rows; }, inputStatus: () => input};
@@ -35,6 +37,8 @@ export function mount(host) {
 
   function send(data) {
     if (!shell || input.state !== 'ready' || lifecycle.signal.aborted) return;
+    program?.input(data);
+    if (lifecycle.signal.aborted) return;
     void shell.write(data).catch(error => {
       if (!lifecycle.signal.aborted) report('\r\nTerminal input failed: ' + error.message + '\r\n');
     });
@@ -93,11 +97,22 @@ export function mount(host) {
     signal.throwIfAborted();
     shell.resize(size.cols, size.rows);
     setInput('ready', 'Shell ready. Type a command.');
+    if (account?.public?.kind === 'registered') {
+      try {
+        const renderer = view;
+        program = connectTerminal({host, account, context, shell, surface, view:renderer, signal,
+          ready: () => input.state === 'ready' && renderer && view === renderer});
+      } catch {
+        // Optional chat controls must never prevent use of the terminal.
+        host.ui.feedback('Chat controls are unavailable for this terminal.');
+      }
+    }
     void shell.output.pipeTo(new WritableStream({
       write: bytes => new Promise(resolve => {
         if (!view || signal.aborted) { resolve(); return; }
         renderWrites.add(resolve);
         view.write(bytes, () => {
+          program?.rendered();
           renderWrites.delete(resolve);
           resolve();
         });
