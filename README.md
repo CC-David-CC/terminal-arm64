@@ -36,7 +36,9 @@ behind. Terminal (ARM64) and qcodex use the same output and Files code.
 
 Each new directory listing reads Files again. During the next second Linux
 can reuse the listing for up to two metadata checks per child. Opening,
-saving, renaming and deleting still use fresh Files operations.
+saving, renaming and deleting still use fresh Files operations. WebOS Files
+excludes hidden names such as `.git` in `/workspace`. Linux can check for
+those names locally. The rest of the guest filesystem keeps its own rules.
 
 For a first check, type `echo $((11*13))` and press Enter.
 Run `cd /workspace`, then `(set -C; echo hello > demo.txt)` to avoid replacing an existing file.

@@ -141,3 +141,46 @@ test('metadata expires promptly and a Files change invalidates it immediately', 
   window.dispatchEvent(new Event('codi-guest-files-changed'));
   assert.equal((await arm.getattr('/p')).size, 4);
 });
+
+test('hidden-name probes stop locally and ordinary file checks remain fresh', async () => {
+  let reads = 0, active = true;
+  const fs = workspaceFs({
+    list:async () => {
+      reads++;
+      return {entries:[{name:'notes.txt',bytes:reads}]};
+    },
+  }, {valid:() => active});
+  for (const path of ['/.git','/Documents/.codex','/.agents','/.cursor-plugin']) {
+    await assert.rejects(fs.getattr(path), {code:'ENOENT'});
+    await assert.rejects(fs.open(path,{read:true}), {code:'ENOENT'});
+  }
+  assert.equal(reads, 0);
+  assert.equal((await fs.getattr('/notes.txt')).size, 1);
+  assert.equal((await fs.getattr('/notes.txt')).size, 2);
+  active = false;
+  await assert.rejects(fs.getattr('/.git'), {code:'ESTALE'});
+});
+
+test('only overlapping stat requests share a list, never a failure or a request before a change', async () => {
+  const first = Promise.withResolvers();
+  let reads = 0;
+  const fs = workspaceFs({
+    list:async path => {
+      reads++;
+      if (reads === 1) return first.promise;
+      if (reads === 3) throw Object.assign(new Error(), {status:429});
+      return {entries:[{name:'a',bytes:reads}]};
+    },
+    mkdir:async () => {},
+  });
+  const a = fs.getattr('/a');
+  const b = fs.getattr('/b');
+  assert.equal(reads, 1);
+  await fs.mkdir('/different');
+  assert.equal((await fs.getattr('/a')).size, 2);
+  first.resolve({entries:[{name:'a',bytes:1}, {name:'b',bytes:8}]});
+  assert.equal((await a).size, 1);
+  assert.equal((await b).size, 8);
+  await assert.rejects(fs.getattr('/a'), {code:'EAGAIN'});
+  assert.equal((await fs.getattr('/a')).size, 4);
+});

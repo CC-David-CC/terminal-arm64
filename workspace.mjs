@@ -25,9 +25,11 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
   // A cold Linux 9p directory walk can stat every child twice. Reuse only
   // metadata from the most recent readdir, only for that brief walk. Never
   // reuse a missing entry, file contents, a revision or a write decision.
+  const lookups = new Map();
   let listing, generation = 0;
   function invalidate() {
     listing = undefined;
+    lookups.clear();
     generation++;
   }
   if (signal) globalThis.window?.addEventListener('codi-guest-files-changed', invalidate, {signal});
@@ -79,12 +81,29 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
     if (pausing) throw fail('EBUSY', 'Files are being transferred.');
   }
 
-  async function entry(path) {
+  // Simultaneous stat calls for different names in the same folder can
+  // share one pending request. Drop both successes and failures on settlement.
+  function statList(parent) {
+    const pending = lookups.get(parent);
+    if (pending) return pending;
+    const request = call(() => home.list(parent)).finally(() => {
+      if (lookups.get(parent) === request) lookups.delete(parent);
+    });
+    lookups.set(parent, request);
+    return request;
+  }
+
+  async function entry(path, stat = false) {
     check();
     if (path === '/') return {directory:true};
     const split = path.lastIndexOf('/');
-    const {entries} = await call(() => home.list(path.slice(0, split) || '/'));
-    const item = entries.find(value => value.name === path.slice(split + 1));
+    const name = path.slice(split + 1);
+    // WebOS Files excludes dot names. Linux tools probe for .git, .codex
+    // and similar entries even while starting or handling a keystroke.
+    if (name.startsWith('.')) throw fail('ENOENT');
+    const parent = path.slice(0, split) || '/';
+    const {entries} = stat ? await statList(parent) : await call(() => home.list(parent));
+    const item = entries.find(value => value.name === name);
     if (!item) throw fail('ENOENT');
     return item;
   }
@@ -177,7 +196,7 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
   return {
     async getattr(path) {
       check();
-      const item = listed(path) ?? await entry(path);
+      const item = listed(path) ?? await entry(path, true);
       check();
       return item.directory ? {type:'dir', mode:0o755, version:0} : fileAttr(item.bytes);
     },
