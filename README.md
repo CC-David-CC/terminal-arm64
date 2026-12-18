@@ -34,9 +34,10 @@ The Linux program controls echo, so hidden input stays hidden. The terminal
 queues output in order and pauses the stream only when the renderer falls
 behind. Terminal (ARM64) and qcodex use the same output and Files code.
 
-Each new directory listing reads Files again. During the next second Linux
-can reuse the listing for up to two metadata checks per child. Opening,
-saving, renaming and deleting still use fresh Files operations. WebOS Files
+Each new directory listing reads Files again. Linux can reuse up to two
+metadata checks per child for one second. If a large listing takes longer,
+the next lookup refreshes the remaining names together. Opening, saving,
+renaming and deleting still use fresh Files operations. WebOS Files
 excludes hidden names such as `.git` in `/workspace`. Linux can check for
 those names locally. The rest of the guest filesystem keeps its own rules.
 

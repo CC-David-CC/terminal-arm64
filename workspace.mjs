@@ -34,15 +34,21 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
   }
   if (signal) globalThis.window?.addEventListener('codi-guest-files-changed', invalidate, {signal});
 
-  function listed(path) {
-    if (!listing) return;
-    if (performance.now() >= listing.until) {
-      invalidate();
-      return;
+  function remember(parent, entries, previous) {
+    const items = new Map();
+    for (const {name, directory, bytes} of entries) {
+      const remaining = previous ? previous.get(name)?.remaining : 2;
+      if (remaining) items.set(name, {directory, bytes, remaining});
     }
-    const item = listing.items.get(path);
-    if (item && --item.remaining === 0) listing.items.delete(path);
-    return item;
+    listing = {parent, items, until:performance.now() + 1000};
+  }
+
+  function listed(parent, name) {
+    if (listing?.parent !== parent) return;
+    const item = listing.items.get(name);
+    if (!item) return;
+    if (--item.remaining === 0) listing.items.delete(name);
+    if (performance.now() < listing.until) return item;
   }
 
   async function change(operation) {
@@ -86,7 +92,15 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
   function statList(parent) {
     const pending = lookups.get(parent);
     if (pending) return pending;
-    const request = call(() => home.list(parent)).finally(() => {
+    const request = call(() => home.list(parent)).then(result => {
+      // A large walk can take longer than one second. Refresh the remaining
+      // names together without restoring a spent lookup or extending old data.
+      if (lookups.get(parent) === request && listing?.parent === parent &&
+          performance.now() >= listing.until) {
+        remember(parent, result.entries, listing.items);
+      }
+      return result;
+    }).finally(() => {
       if (lookups.get(parent) === request) lookups.delete(parent);
     });
     lookups.set(parent, request);
@@ -102,6 +116,10 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
     // and similar entries even while starting or handling a keystroke.
     if (name.startsWith('.')) throw fail('ENOENT');
     const parent = path.slice(0, split) || '/';
+    if (stat) {
+      const known = listed(parent, name);
+      if (known) return known;
+    }
     const {entries} = stat ? await statList(parent) : await call(() => home.list(parent));
     const item = entries.find(value => value.name === name);
     if (!item) throw fail('ENOENT');
@@ -196,7 +214,7 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
   return {
     async getattr(path) {
       check();
-      const item = listed(path) ?? await entry(path, true);
+      const item = await entry(path, true);
       check();
       return item.directory ? {type:'dir', mode:0o755, version:0} : fileAttr(item.bytes);
     },
@@ -204,14 +222,7 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
       invalidate();
       const request = generation;
       const {entries} = await call(() => home.list(path));
-      if (!pausing && request === generation && entries.length <= 4096) {
-        const prefix = path === '/' ? '/' : path + '/';
-        const items = new Map();
-        for (const {name, directory, bytes} of entries) {
-          items.set(prefix + name, {directory, bytes, remaining:2});
-        }
-        listing = {items, until:performance.now() + 1000};
-      }
+      if (!pausing && request === generation) remember(path, entries);
       return entries.map(item => ({name:item.name, type:item.directory ? 'dir' : 'file'}));
     },
     open: (path, flags) => track(() => open(path, flags)),

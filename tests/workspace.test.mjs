@@ -76,6 +76,53 @@ test('cold and warm ls use one fresh listing each, with at most two stats per ch
   await assert.rejects(arm.getattr('/Documents/file'), {code:'ESTALE'});
 });
 
+test('a long 9p walk refreshes remaining names together, with no stale metadata or new budget', async t => {
+  let now = 0, lists = 0;
+  t.mock.method(performance, 'now', () => now);
+  const names = Array.from({length:4200}, (_, i) => 'file' + i);
+  const arm = workspaceFs({
+    list: async () => {
+      const bytes = ++lists;
+      return {entries:names.map(name => ({name,bytes}))};
+    },
+  });
+  await arm.readdir('/folder');
+  for (let i = 0; i < names.length; i++) {
+    now = i;
+    for (let pass = 0; pass < 2; pass++) {
+      assert.equal((await arm.getattr('/folder/' + names[i])).size, 1 + Math.floor(i / 1000));
+    }
+  }
+  assert.equal(lists, 5);
+  assert.equal((await arm.getattr('/folder/file0')).size, 6);
+  assert.equal((await arm.getattr('/folder/file4199')).size, 7);
+});
+
+test('an expired walk drops vanished entries and ignores late refreshes after a change', async t => {
+  let now = 0, count = 0;
+  t.mock.method(performance, 'now', () => now);
+  const late = Promise.withResolvers();
+  const rows = n => ({entries:['x','y','z'].map(name => ({name,bytes:n}))});
+  const arm = workspaceFs({
+    list: async () => {
+      if (++count === 2) return {entries:[{name:'x',bytes:2},{name:'z',bytes:2}]};
+      if (count === 4) return late.promise;
+      return rows(count);
+    },
+    mkdir: async () => {},
+  });
+  await arm.readdir('/');
+  now = 1000;
+  assert.equal((await arm.getattr('/x')).size, 2);
+  assert.equal((await arm.getattr('/y')).size, 3);
+  now = 2000;
+  const pending = arm.getattr('/x');
+  await arm.mkdir('/new');
+  late.resolve(rows(4));
+  await pending;
+  assert.equal((await arm.getattr('/z')).size, 5);
+});
+
 test('listing cannot hide new files, substitute for opening a file or decide a delete', async () => {
   let entries = [{name:'p', bytes:1}], lists = 0, reads = 0, versions = 0;
   const arm = workspaceFs({
