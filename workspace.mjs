@@ -23,16 +23,25 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
   const flushers = new Set();
 
   // A cold Linux 9p directory walk can stat every child twice. Reuse only
-  // metadata from the most recent readdir, only for that brief walk. Never
+  // metadata during that walk or a repeated directory type probe. Never
   // reuse a missing entry, file contents, a revision or a write decision.
   const lookups = new Map();
-  let listing, generation = 0;
+  let listing, directoryProbe, generation = 0, updates = 0;
   function invalidate() {
-    listing = undefined;
+    listing = directoryProbe = undefined;
     lookups.clear();
     generation++;
   }
-  if (signal) globalThis.window?.addEventListener('codi-guest-files-changed', invalidate, {signal});
+  function filesChanged(event) {
+    // A timer refreshes desktop lists even if no file has changed. Keep
+    // that separate from writes, which invalidate all metadata immediately.
+    if (event.detail?.reason === 'poll') return;
+    updates++;
+    directoryProbe = undefined;
+    lookups.clear();
+    if (listing) listing.until = 0;
+  }
+  if (signal) globalThis.window?.addEventListener('codi-guest-files-changed', filesChanged, {signal});
 
   function remember(parent, entries, previous) {
     const items = new Map();
@@ -109,6 +118,13 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
 
   async function entry(path, stat = false) {
     check();
+    // Entering or listing a directory can probe the directory itself up to
+    // three times in a row. Keep just its type across that short sequence.
+    if (stat && directoryProbe?.path === path && performance.now() < directoryProbe.until) {
+      if (--directoryProbe.remaining === 0) directoryProbe = undefined;
+      return {directory:true};
+    }
+    directoryProbe = undefined;
     if (path === '/') return {directory:true};
     const split = path.lastIndexOf('/');
     const name = path.slice(split + 1);
@@ -120,9 +136,14 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
       const known = listed(parent, name);
       if (known) return known;
     }
+    const request = generation, before = updates;
     const {entries} = stat ? await statList(parent) : await call(() => home.list(parent));
     const item = entries.find(value => value.name === name);
     if (!item) throw fail('ENOENT');
+    if (stat && item.directory && listing?.parent !== parent && !pausing &&
+        request === generation && before === updates) {
+      directoryProbe = {path, remaining:2, until:performance.now() + 100};
+    }
     return item;
   }
 
@@ -220,9 +241,14 @@ export function workspaceFs(home, {signal, valid = () => true, notifyError = () 
     },
     async readdir(path) {
       invalidate();
-      const request = generation;
+      const request = generation, before = updates;
       const {entries} = await call(() => home.list(path));
-      if (!pausing && request === generation) remember(path, entries);
+      if (!pausing && request === generation) {
+        remember(path, entries);
+        // If Files changed during the request, the next stat must fetch a
+        // fresh list. Only the outstanding names and lookup counts survive.
+        if (before !== updates) listing.until = 0;
+      }
       return entries.map(item => ({name:item.name, type:item.directory ? 'dir' : 'file'}));
     },
     open: (path, flags) => track(() => open(path, flags)),

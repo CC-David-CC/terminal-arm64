@@ -189,6 +189,70 @@ test('metadata expires promptly and a Files change invalidates it immediately', 
   assert.equal((await arm.getattr('/p')).size, 4);
 });
 
+test('only consecutive 9p probes for a known directory share its type briefly', async t => {
+  let count = 0, now = 0;
+  t.mock.method(performance,'now',() => now);
+  const dir = {name:'dir',directory:true};
+  const arm = workspaceFs({
+    list: async parent => {
+      count++;
+      return {entries:parent === '/' ? [dir, {name:'file',bytes:count}] : []};
+    },
+    mkdir: async () => {},
+  });
+  for (let i=0; i<3; i++) assert.equal((await arm.getattr('/dir')).type, 'dir');
+  assert.equal(count, 1);
+  await arm.getattr('/dir');
+  assert.equal(count, 2);
+  now += 101;
+  await arm.getattr('/dir');
+  assert.equal(count, 3);
+  await arm.getattr('/file');
+  await arm.getattr('/dir');
+  assert.equal(count, 5);
+  await arm.mkdir('/new');
+  await arm.getattr('/dir');
+  assert.equal(count, 6);
+  await arm.readdir('/dir');
+  await arm.readdir('/dir');
+  assert.equal(count, 8);
+  await arm.getattr('/dir');
+  await assert.rejects(arm.open('/dir', {read:true}), {code:'EISDIR'});
+  assert.equal(count, 10);
+});
+
+test('a desktop poll preserves a walk while actual changes refresh even an in-flight listing', async t => {
+  const original = globalThis.window;
+  globalThis.window = new EventTarget();
+  const controller = new AbortController();
+  t.after(() => {
+    controller.abort();
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  const type = 'codi-guest-files-changed';
+  for (const poll of [true, false]) {
+    const first = Promise.withResolvers();
+    const entries = bytes => ({entries:['a', 'b', 'c'].map(name => ({name, bytes}))});
+    let count = 0;
+    const arm = workspaceFs({
+      list: async () => ++count === 1 ? first.promise : entries(count),
+    }, {signal:controller.signal});
+    const walk = arm.readdir('/');
+    window.dispatchEvent(poll ? new CustomEvent(type,{detail:{reason:'poll'}}) : new Event(type));
+    first.resolve(entries(1));
+    await walk;
+    for (const file of ['a', 'a', 'b', 'b']) {
+      assert.equal((await arm.getattr('/' + file)).size, poll ? 1 : 2);
+    }
+    assert.equal(count, poll ? 1 : 2);
+    window.dispatchEvent(new Event(type));
+    const expected = count + 1;
+    assert.equal((await arm.getattr('/c')).size, expected);
+    assert.equal((await arm.getattr('/c')).size, expected);
+  }
+});
+
 test('hidden-name probes stop locally and ordinary file checks remain fresh', async () => {
   let reads = 0, active = true;
   const fs = workspaceFs({

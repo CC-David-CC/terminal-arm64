@@ -36,8 +36,10 @@ behind. Terminal (ARM64) and qcodex use the same output and Files code.
 
 Each new directory listing reads Files again. Linux can reuse up to two
 metadata checks per child for one second. If a large listing takes longer,
-the next lookup refreshes the remaining names together. Opening, saving,
-renaming and deleting still use fresh Files operations. WebOS Files
+the next lookup refreshes the remaining names together. When entering a
+folder, Linux can reuse its type for two immediate checks within 100 ms.
+A timer can refresh the desktop without interrupting the walk. Opening,
+saving, renaming and deleting still use fresh Files operations. WebOS Files
 excludes hidden names such as `.git` in `/workspace`. Linux can check for
 those names locally. The rest of the guest filesystem keeps its own rules.
 
