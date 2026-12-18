@@ -17,10 +17,37 @@ function fileAttr(size) {
   return {type:'file', mode:0o644, size, version:0};
 }
 
-export function workspaceFs(home, {valid = () => true, notifyError = () => {}} = {}) {
+export function workspaceFs(home, {signal, valid = () => true, notifyError = () => {}} = {}) {
   let pausing = false;
   const pending = new Set();
   const flushers = new Set();
+
+  // A cold Linux 9p directory walk can stat every child twice. Reuse only
+  // metadata from the most recent readdir, only for that brief walk. Never
+  // reuse a missing entry, file contents, a revision or a write decision.
+  let listing, generation = 0;
+  function invalidate() {
+    listing = undefined;
+    generation++;
+  }
+  if (signal) globalThis.window?.addEventListener('codi-guest-files-changed', invalidate, {signal});
+
+  function listed(path) {
+    if (!listing) return;
+    if (performance.now() >= listing.until) {
+      invalidate();
+      return;
+    }
+    const item = listing.items.get(path);
+    if (item && --item.remaining === 0) listing.items.delete(path);
+    return item;
+  }
+
+  async function change(operation) {
+    invalidate();
+    try { return await call(operation); }
+    finally { invalidate(); }
+  }
 
   function track(operation) {
     const work = Promise.resolve().then(operation);
@@ -66,7 +93,7 @@ export function workspaceFs(home, {valid = () => true, notifyError = () => {}} =
     if (flags.write) writable();
     if (!create && (await entry(path)).directory) throw fail('EISDIR');
     const saved = create
-      ? await call(() => home.write(path, new Uint8Array(), null))
+      ? await change(() => home.write(path, new Uint8Array(), null))
       : await call(() => home.read(path));
     const original = saved.data instanceof Blob ? await saved.data.arrayBuffer() : saved.data;
     let data = !create && !flags.truncate ? new Uint8Array(original) : new Uint8Array();
@@ -84,7 +111,7 @@ export function workspaceFs(home, {valid = () => true, notifyError = () => {}} =
 
     async function flush() {
       if (!dirty) return;
-      const result = await call(() => home.write(path, data.subarray(0, length), revision));
+      const result = await change(() => home.write(path, data.subarray(0, length), revision));
       revision = result.sha256;
       dirty = false;
     }
@@ -149,11 +176,23 @@ export function workspaceFs(home, {valid = () => true, notifyError = () => {}} =
 
   return {
     async getattr(path) {
-      const item = await entry(path);
+      check();
+      const item = listed(path) ?? await entry(path);
+      check();
       return item.directory ? {type:'dir', mode:0o755, version:0} : fileAttr(item.bytes);
     },
     async readdir(path) {
+      invalidate();
+      const request = generation;
       const {entries} = await call(() => home.list(path));
+      if (!pausing && request === generation && entries.length <= 4096) {
+        const prefix = path === '/' ? '/' : path + '/';
+        const items = new Map();
+        for (const {name, directory, bytes} of entries) {
+          items.set(prefix + name, {directory, bytes, remaining:2});
+        }
+        listing = {items, until:performance.now() + 1000};
+      }
       return entries.map(item => ({name:item.name, type:item.directory ? 'dir' : 'file'}));
     },
     open: (path, flags) => track(() => open(path, flags)),
@@ -163,7 +202,7 @@ export function workspaceFs(home, {valid = () => true, notifyError = () => {}} =
     })),
     mkdir: path => track(async () => {
       writable();
-      await call(() => home.mkdir(path)).catch(error => {
+      await change(() => home.mkdir(path)).catch(error => {
         if (error.code === 'ESTALE') throw fail('EEXIST');
         throw error;
       });
@@ -173,16 +212,16 @@ export function workspaceFs(home, {valid = () => true, notifyError = () => {}} =
       if (directory) {
         const {entries} = await call(() => home.list(path));
         if (entries.length) throw fail('ENOTEMPTY');
-        await call(() => home.rmdir(path));
+        await change(() => home.rmdir(path));
       } else {
         const {sha256} = await call(() => home.version(path));
-        await call(() => home.remove(path, sha256));
+        await change(() => home.remove(path, sha256));
       }
     }),
     rename: (from, to) => track(async () => {
       writable();
       const {sha256} = await call(() => home.version(from));
-      await call(() => home.rename(from, to, sha256)).catch(error => {
+      await change(() => home.rename(from, to, sha256)).catch(error => {
         if (error.code === 'ESTALE') throw fail('EEXIST');
         throw error;
       });
@@ -195,12 +234,14 @@ export function workspaceFs(home, {valid = () => true, notifyError = () => {}} =
       finally { await file.close(); }
     }),
     async pause() {
+      invalidate();
       pausing = true;
       try {
         await Promise.allSettled(pending);
         await Promise.all([...flushers].map(flush => flush()));
-        return () => { pausing = false; };
+        return () => { invalidate(); pausing = false; };
       } catch (error) {
+        invalidate();
         pausing = false;
         throw error;
       }

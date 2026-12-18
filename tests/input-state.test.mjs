@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import vm from 'node:vm';
+import {terminalOutput} from '../output.mjs';
 import {connectTerminal} from '../program.mjs';
 
 // Mount the actual adapter with an isolated display, Files context and kernel.
@@ -34,7 +35,7 @@ function launch({start,fail,program}={}) {
     ...program?.context,
   };
   const mount = script.runInNewContext({
-    document:{baseURI:'http://127.0.0.1/'}, URL, AbortController, WritableStream, connectTerminal,
+    document:{baseURI:'http://127.0.0.1/'}, URL, AbortController, WritableStream, connectTerminal, terminalOutput,
     lock:{disk:{sha256:'fixture'}}, console:{error:(...args)=>errors.push(args)},
     workspaceFs:()=>({pause(){}}),
     load:url=>url.includes('account-home.mjs')

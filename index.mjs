@@ -1,4 +1,5 @@
 import {mount as mountTerminal} from '../terminal/index.mjs';
+import {terminalOutput} from './output.mjs';
 import {workspaceFs} from './workspace.mjs';
 import {connectTerminal} from './program.mjs';
 import lock from './runtime-lock.json';
@@ -9,7 +10,6 @@ export function mount(host) {
   const size = {cols:80, rows:24};
   const account = typeof host.connectProgram === 'function' ? host.session?.() : null;
   let view, vm, shell, home, releaseWriter, program;
-  const renderWrites = new Set();
   let input = {state:'waiting', message:'Starting ARM64 Linux… Input and paste are off until the shell is ready.'};
   const session = {get cols(){ return size.cols; }, get rows(){ return size.rows; }, inputStatus: () => input};
 
@@ -26,8 +26,6 @@ export function mount(host) {
     releaseWriter?.();
     home?.close();
     vm?.stop();
-    for (const resolve of renderWrites) resolve();
-    renderWrites.clear();
   }
   host.onDispose(stop);
 
@@ -78,7 +76,7 @@ export function mount(host) {
       valid,
       onChange: () => window.dispatchEvent(new Event('codi-guest-files-changed')),
     });
-    const fs = workspaceFs(home, {valid, notifyError(error) {
+    const fs = workspaceFs(home, {signal, valid, notifyError(error) {
       if (!signal.aborted) host.ui.feedback('ARM64 Files could not save: ' + error.message);
     }});
     releaseWriter = context.registerFileWriter?.(fs.pause);
@@ -92,7 +90,9 @@ export function mount(host) {
     // Disposal can race with a kernel that finishes starting after its abort.
     if (signal.aborted) { vm.stop(); return; }
     shell = await vm.spawn('/bin/sh', ['-i'], {
-      ...size, cwd:'/workspace', env:{PS1:'arm64:/workspace $ '}, signal,
+      // The guest has no local mail. Keep ash's prompt-time mailbox probe
+      // on the guest disk instead of looking up "MAILPATH" in WebOS Files.
+      ...size, cwd:'/workspace', env:{PS1:'arm64:/workspace $ ', MAILPATH:'/dev/null'}, signal,
     });
     signal.throwIfAborted();
     shell.resize(size.cols, size.rows);
@@ -107,17 +107,8 @@ export function mount(host) {
         host.ui.feedback('Chat controls are unavailable for this terminal.');
       }
     }
-    void shell.output.pipeTo(new WritableStream({
-      write: bytes => new Promise(resolve => {
-        if (!view || signal.aborted) { resolve(); return; }
-        renderWrites.add(resolve);
-        view.write(bytes, () => {
-          program?.rendered();
-          renderWrites.delete(resolve);
-          resolve();
-        });
-      }),
-    }), {signal}).then(() => {
+    const output = terminalOutput(() => view, signal, () => program?.rendered());
+    void shell.output.pipeTo(output, {signal}).then(() => {
       if (signal.aborted) return;
       setInput('closed', 'Shell exited. Reopen Terminal (ARM64) to start a new shell.');
       stop();

@@ -48,3 +48,96 @@ test('pausing before account adoption flushes open ARM writes and fences new wri
   await handle.close();
   assert.equal(decoder.decode((await files.read('transfer.txt')).data),'cur');
 });
+
+test('cold and warm ls use one fresh listing each, with at most two stats per child', async () => {
+  let count = 0, active = true;
+  const arm = workspaceFs({
+    async list(path) {
+      assert.equal(path, '/Documents');
+      count++;
+      return {entries:[{name:'child', directory:true}, {name:'file', bytes:count}]};
+    },
+  }, {valid:() => active});
+  for (let n = 1; n <= 2; n++) {
+    const rows = await arm.readdir('/Documents');
+    assert.deepEqual(rows, [{name:'child', type:'dir'}, {name:'file', type:'file'}]);
+    for (const row of rows) {
+      for (let pass = 0; pass < 2; pass++) {
+        const stat = await arm.getattr('/Documents/' + row.name);
+        assert.equal(stat.type, row.type);
+        if (row.type === 'file') assert.equal(stat.size, n);
+      }
+    }
+    assert.equal(count, n);
+  }
+  assert.equal((await arm.getattr('/Documents/file')).size, 3);
+  await arm.readdir('/Documents');
+  active = false;
+  await assert.rejects(arm.getattr('/Documents/file'), {code:'ESTALE'});
+});
+
+test('listing cannot hide new files, substitute for opening a file or decide a delete', async () => {
+  let entries = [{name:'p', bytes:1}], lists = 0, reads = 0, versions = 0;
+  const arm = workspaceFs({
+    list:async () => { lists++; return {entries}; },
+    read:async () => { reads++; return {data:encoder.encode('latest'), sha256:'current'}; },
+    version:async () => { versions++; return {sha256:'newer'}; },
+    remove:async (name, version) => {
+      assert.equal(name,'/p');
+      assert.equal(version,'newer');
+      entries = [];
+    },
+  });
+  await arm.readdir('/');
+  entries = [{name:'p', bytes:6}, {name:'q', bytes:2}];
+  assert.equal((await arm.getattr('/q')).size, 2);
+  const handle = await arm.open('/p', {read:true});
+  assert.equal(decoder.decode(await handle.read(0,20)), 'latest');
+  assert.equal(lists, 3);
+  assert.equal(reads, 1);
+  await handle.close();
+  await arm.remove('/p', false);
+  assert.equal(versions, 1);
+  await assert.rejects(arm.getattr('/p'), {code:'ENOENT'});
+});
+
+test('a late listing cannot repopulate metadata across a save, a transfer or another listing', async () => {
+  for (const kind of ['save','transfer','refresh']) {
+    const late = Promise.withResolvers();
+    let count = 0;
+    const arm = workspaceFs({
+      list:async () => ++count === 1 ? late.promise : {entries:[{name:'p',bytes:3}]},
+      write:async () => ({sha256:'created'}),
+    });
+    const first = arm.readdir('/');
+    if (kind === 'save') await (await arm.create('/other')).close();
+    if (kind === 'transfer') (await arm.pause())();
+    if (kind === 'refresh') await arm.readdir('/');
+    late.resolve({entries:[{name:'p',bytes:1}]});
+    await first;
+    assert.equal((await arm.getattr('/p')).size, 3);
+    assert.equal(count, 2);
+  }
+});
+
+test('metadata expires promptly and a Files change invalidates it immediately', async t => {
+  const original = globalThis.window;
+  globalThis.window = new EventTarget();
+  const controller = new AbortController();
+  t.after(() => {
+    controller.abort();
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  let now = 0, bytes = 0;
+  t.mock.method(performance, 'now', () => now);
+  const arm = workspaceFs({
+    list:async () => ({entries:[{name:'p',bytes:++bytes}]}),
+  }, {signal:controller.signal});
+  await arm.readdir('/');
+  now = 1001;
+  assert.equal((await arm.getattr('/p')).size, 2);
+  await arm.readdir('/');
+  window.dispatchEvent(new Event('codi-guest-files-changed'));
+  assert.equal((await arm.getattr('/p')).size, 4);
+});

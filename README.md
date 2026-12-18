@@ -29,6 +29,15 @@ Wait for **Shell ready** before typing or pasting. A stopped shell
 disables input. Close the window and reopen **Terminal (ARM64)** to start
 a fresh session. Closing during startup also releases the kernel.
 
+You can type, paste, or press **Ctrl+C** while output is still arriving.
+The Linux program controls echo, so hidden input stays hidden. The terminal
+queues output in order and pauses the stream only when the renderer falls
+behind. Terminal (ARM64) and qcodex use the same output and Files code.
+
+Each new directory listing reads Files again. During the next second Linux
+can reuse the listing for up to two metadata checks per child. Opening,
+saving, renaming and deleting still use fresh Files operations.
+
 For a first check, type `echo $((11*13))` and press Enter.
 Run `cd /workspace`, then `(set -C; echo hello > demo.txt)` to avoid replacing an existing file.
 Open **Files** and check the note. Reopen the app and run
