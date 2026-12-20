@@ -1,5 +1,7 @@
 # Terminal (ARM64)
 
+[Terminal (ARM64) and browser QCodex 0.179](docs/browser-qcodex-179.md) explains the two launchers, guest disks and Files access.
+
 ## Use the open terminal from chat
 
 Open a saved private WebOS chat without attachments. In **Sources and tools**, choose **Tools** and enable **Ask to use apps**. Open Terminal (ARM64), wait for an empty prompt and choose **Allow terminal control** for that window. In Open WebUI, try “In the ARM64 terminal, run a command to show the current date and read the output.” AI Chat takes one action at a time. Ask it to “Read the terminal screen” separately.
